@@ -1,6 +1,4 @@
-"""Train PyTorch MLP & LSTM models and compare them against the mechanistic CSTR ODE."""
-
-from __future__ import annotations
+"""Training and closed-loop evaluation script for the CSTR MLP and LSTM surrogates."""
 
 import argparse
 import json
@@ -16,12 +14,12 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from cstr_model import CSTRModel, generate_trajectories
-from ml_models import BaseSurrogate, ReactorLSTM, ReactorMLP
+from ml_models import ReactorLSTM, ReactorMLP
 
 ARTIFACTS_DIR = Path("artifacts")
 
 
-def compute_stats(states: np.ndarray, inputs: np.ndarray) -> dict[str, np.ndarray]:
+def compute_stats(states, inputs):
     curr = states[:, :-1, :].reshape(-1, 2)
     nxt = states[:, 1:, :].reshape(-1, 2)
     deltas = nxt - curr
@@ -36,7 +34,7 @@ def compute_stats(states: np.ndarray, inputs: np.ndarray) -> dict[str, np.ndarra
     }
 
 
-def make_windows(states: np.ndarray, inputs: np.ndarray, win_len: int, stride: int) -> tuple[torch.Tensor, torch.Tensor]:
+def make_windows(states, inputs, win_len, stride):
     s_list, u_list = [], []
     n_steps = inputs.shape[1]
     for ep in range(len(states)):
@@ -46,7 +44,7 @@ def make_windows(states: np.ndarray, inputs: np.ndarray, win_len: int, stride: i
     return torch.tensor(np.array(s_list), dtype=torch.float32), torch.tensor(np.array(u_list), dtype=torch.float32)
 
 
-def rollout_loss(model: BaseSurrogate, s_win: torch.Tensor, u_win: torch.Tensor, tf_ratio: float = 0.0) -> torch.Tensor:
+def rollout_loss(model, s_win, u_win, tf_ratio=0.0):
     y0 = s_win[:, 0, :]
     true_delta = s_win[:, 1:, :] - s_win[:, :-1, :]
 
@@ -63,17 +61,7 @@ def rollout_loss(model: BaseSurrogate, s_win: torch.Tensor, u_win: torch.Tensor,
     return traj_loss + 0.5 * step_loss
 
 
-def train_model(
-    model: BaseSurrogate,
-    tr_s: np.ndarray,
-    tr_u: np.ndarray,
-    va_s: np.ndarray,
-    va_u: np.ndarray,
-    epochs: int,
-    win_len: int,
-    stride: int,
-    name: str,
-) -> dict[str, list[float]]:
+def train_model(model, tr_s, tr_u, va_s, va_u, epochs, win_len, stride, name):
     tr_loader = DataLoader(TensorDataset(*make_windows(tr_s, tr_u, win_len, stride)), batch_size=128, shuffle=True)
     va_loader = DataLoader(TensorDataset(*make_windows(va_s, va_u, win_len, max(stride, 20))), batch_size=128)
     opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-5)
@@ -113,7 +101,7 @@ def train_model(
     return hist
 
 
-def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
+def calc_metrics(y_true, y_pred):
     diff = y_pred - y_true
     ss_res = float(np.sum(diff ** 2))
     ss_tot = float(np.sum((y_true - np.mean(y_true)) ** 2))
@@ -124,7 +112,7 @@ def metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
     }
 
 
-def evaluate_and_plot(art_dir: Path = ARTIFACTS_DIR) -> dict:
+def evaluate_and_plot(art_dir=ARTIFACTS_DIR):
     plots_dir = art_dir / "plots"
     plots_dir.mkdir(parents=True, exist_ok=True)
 
@@ -168,11 +156,11 @@ def evaluate_and_plot(art_dir: Path = ARTIFACTS_DIR) -> dict:
             "mlp_speedup_vs_ode": ode_time / max(mlp_time, 1e-9),
             "lstm_speedup_vs_ode": ode_time / max(lstm_time, 1e-9),
         },
-        "mlp": {"CA": metrics(test_s[:, 1:, 0], mlp_p[:, 1:, 0]), "T": metrics(test_s[:, 1:, 1], mlp_p[:, 1:, 1])},
-        "lstm": {"CA": metrics(test_s[:, 1:, 0], lstm_p[:, 1:, 0]), "T": metrics(test_s[:, 1:, 1], lstm_p[:, 1:, 1])},
+        "mlp": {"CA": calc_metrics(test_s[:, 1:, 0], mlp_p[:, 1:, 0]), "T": calc_metrics(test_s[:, 1:, 1], mlp_p[:, 1:, 1])},
+        "lstm": {"CA": calc_metrics(test_s[:, 1:, 0], lstm_p[:, 1:, 0]), "T": calc_metrics(test_s[:, 1:, 1], lstm_p[:, 1:, 1])},
     }
 
-    # Plot a sinusoidal comparison scenario (ODE vs LSTM vs MLP)
+    # Plot trajectory comparison on sinusoidal coolant + flow disturbance
     n = 240
     t_arr = np.arange(n) * dt
     u_demo = np.tile([100.0, 1.0, 350.0, 298.0], (n, 1))
@@ -204,7 +192,7 @@ def evaluate_and_plot(art_dir: Path = ARTIFACTS_DIR) -> dict:
     return summary
 
 
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--eval-only", action="store_true", help="Skip training and evaluate saved checkpoints")
     parser.add_argument("--epochs", type=int, default=45)

@@ -1,54 +1,65 @@
-# Digital Twin of a Chemical Reactor (CSTR)
+# CSTR Digital Twin
 
-A clean, end-to-end Python project that builds a **Digital Twin of a Continuous Stirred Tank Reactor (CSTR)** by pairing a first-principles ODE simulator (`SciPy`) with data-driven neural surrogates (`PyTorch` Neural Network & LSTM) and a real-time virtual reactor dashboard (`Streamlit`).
+Mechanistic + ML surrogate model of a non-isothermal Continuous Stirred Tank Reactor (CSTR) with a live Streamlit dashboard for comparing ODE integration against PyTorch neural networks under changing operating conditions.
 
-## 1. Governing Equations (Mechanistic Model)
+## Background
 
-For an exothermic, irreversible first-order reaction $A \to B$ in a jacket-cooled CSTR:
+Solving stiff nonlinear reactor ODEs repeatedly for real-time monitoring or model predictive control can become a bottleneck. In this project, I implemented a first-principles CSTR simulator using `scipy.integrate.solve_ivp` and trained two PyTorch surrogate models (a Feedforward Neural Network and an LSTM) to predict concentration ($C_A$) and temperature ($T$) trajectories directly from current states and manipulated inputs.
+
+### Governing Equations
+
+For an irreversible exothermic reaction $A \rightarrow B$ in a jacket-cooled CSTR:
 
 $$\frac{dC_A}{dt} = \frac{F}{V}(C_{A0} - C_A) - k(T)C_A$$
 
-$$\frac{dT}{dt} = \frac{F}{V}(T_0 - T) + \frac{(-\Delta H_r)}{\rho C_p}k(T)C_A - \frac{UA}{\rho C_p V}(T - T_c)$$
+$$\frac{dT}{dt} = \frac{F}{V}(T_0 - T) + \frac{-\Delta H_r}{\rho C_p}k(T)C_A - \frac{UA}{\rho C_p V}(T - T_c)$$
 
-with Arrhenius kinetics $k(T) = k_0 \exp\left(-\frac{E_a}{RT}\right)$.
+$$k(T) = k_0 \exp\left(-\frac{E_a}{R T}\right)$$
 
-## 2. Project Structure
+Reactor parameters follow the standard benchmark values from Seborg, Edgar, Mellichamp & Doyle (nominal steady state at $C_A = 0.5\ \text{mol/L}$, $T = 350\ \text{K}$):
 
-```text
-cstr-digital-twin/
-├── cstr_model.py       # Mass & energy balance ODEs (SciPy solve_ivp) + trajectory generator
-├── ml_models.py        # PyTorch Feedforward Neural Network (ReactorMLP) & ReactorLSTM
-├── train_and_eval.py   # Trains both models, compares against ODE, generates plots
-├── app.py              # Real-time Streamlit virtual reactor dashboard
-├── test_cstr.py        # Unit tests
-├── artifacts/          # Saved weights (.pt), summary.json, and comparison plots (.png)
-└── requirements.txt
-```
+| Parameter | Symbol | Value |
+| :--- | :---: | :--- |
+| Reactor volume | $V$ | $100\ \text{L}$ |
+| Fluid density | $\rho$ | $1000\ \text{g/L}$ |
+| Heat capacity | $C_p$ | $0.239\ \text{J/(g}\cdot\text{K)}$ |
+| Heat of reaction | $\Delta H_r$ | $-5.0 \times 10^4\ \text{J/mol}$ |
+| Activation energy / $R$ | $E_a / R$ | $8750\ \text{K}$ |
+| Pre-exponential factor | $k_0$ | $7.2 \times 10^{10}\ \text{min}^{-1}$ |
+| Heat transfer coeff. $\times$ area | $UA$ | $5.0 \times 10^4\ \text{J/(min}\cdot\text{K)}$ |
 
-## 3. Closed-Loop Comparison Results (40 Unseen Test Trajectories, 200 Steps)
+## Files
 
-| Model | $C_A$ RMSE [mol/L] | $C_A$ $R^2$ | $T$ RMSE [K] | $T$ $R^2$ | Speedup vs. SciPy ODE |
+- `cstr_model.py` — Mechanistic CSTR ODEs (`solve_ivp` with BDF) and synthetic trajectory generator (step, ramp, and sinusoidal input profiles).
+- `ml_models.py` — PyTorch `ReactorMLP` and `ReactorLSTM` residual state-space models.
+- `train_and_eval.py` — Training loop (multi-step rollout + 1-step loss), closed-loop test evaluation, and plot generation.
+- `app.py` — Real-time Streamlit dashboard for stepping the reactor and perturbing $F$, $C_{A0}$, $T_0$, and $T_c$.
+- `test_cstr.py` — Unit tests for steady-state equilibrium, thermal response, and model rollout shapes.
+
+## Results
+
+Evaluated in closed-loop (autoregressive rollout over 200 steps, $\Delta t = 0.05\ \text{min}$) on 40 unseen test trajectories:
+
+| Model | $C_A$ RMSE (mol/L) | $C_A$ $R^2$ | $T$ RMSE (K) | $T$ $R^2$ | Runtime vs. SciPy ODE |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **PyTorch MLP (Neural Net)** | 0.0436 | 0.9856 | 6.69 | 0.9731 | ~196x |
-| **PyTorch LSTM** | 0.0507 | 0.9806 | 7.39 | 0.9671 | ~103x |
+| **PyTorch MLP** | 0.0436 | 0.9856 | 6.69 | 0.9731 | ~196x faster |
+| **PyTorch LSTM** | 0.0507 | 0.9806 | 7.39 | 0.9671 | ~103x faster |
 
 ![Mechanistic ODE vs PyTorch LSTM & MLP](artifacts/plots/comparison_trajectory.png)
 
-## 4. How to Run
+*Notes:* Both models track periodic and step disturbances closely, with most of the remaining error concentrated around sharp thermal runaway transitions near the unstable steady state ($350\ \text{K}$).
 
-```powershell
+## Setup & Usage
+
+```bash
+pip install -r requirements.txt
+
 # Run unit tests
-.\.venv\Scripts\python.exe -m unittest test_cstr.py -v
+python -m unittest test_cstr.py -v
 
-# Evaluate saved models & generate comparison plot (or omit --eval-only to retrain)
-.\.venv\Scripts\python.exe train_and_eval.py --eval-only
+# Evaluate saved checkpoints and regenerate plots (drop --eval-only to retrain from scratch)
+python train_and_eval.py --eval-only
 
-# Launch the real-time virtual reactor dashboard
-.\.venv\Scripts\python.exe -m streamlit run app.py
+# Start the live virtual reactor dashboard
+streamlit run app.py
 ```
-
-## 5. CV Bullet Points (Ready to Use)
-
-- **Built a CSTR Digital Twin in Python (`SciPy`, `NumPy`)** by solving coupled non-isothermal mass and energy balance ODEs across varying feed flow, concentration, and coolant temperature conditions.
-- **Trained `PyTorch` MLP and LSTM surrogate models** on 240 simulated reactor trajectories to predict closed-loop concentration ($R^2 = 0.986$) and temperature ($R^2 = 0.973$) dynamics up to **~200x faster** than numerical ODE integration.
-- **Developed a real-time `Streamlit` virtual reactor dashboard** allowing live adjustment of operating conditions ($F, C_{A0}, T_0, T_c$) with synchronized comparisons between the mechanistic ODE and ML predictions.

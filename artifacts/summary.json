@@ -2,11 +2,11 @@
   "num_episodes": 40,
   "horizon_steps": 200,
   "timing_seconds": {
-    "mechanistic_ode": 18.268304900004296,
-    "pytorch_mlp_batched": 0.09334689998649992,
-    "pytorch_lstm_batched": 0.17657219999819063,
-    "mlp_speedup_vs_ode": 195.70339135682391,
-    "lstm_speedup_vs_ode": 103.46082169328747
+    "mechanistic_ode": 28.08125659999996,
+    "pytorch_mlp_batched": 0.08909510000012233,
+    "pytorch_lstm_batched": 0.14234650000003057,
+    "mlp_speedup_vs_ode": 315.1829516994919,
+    "lstm_speedup_vs_ode": 197.27395194117122
   },
   "mlp": {
     "CA": {

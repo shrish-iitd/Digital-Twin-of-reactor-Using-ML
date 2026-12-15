@@ -1,6 +1,4 @@
-"""PyTorch Neural Network (MLP) and LSTM surrogate models for the CSTR."""
-
-from __future__ import annotations
+"""PyTorch surrogate models (MLP and LSTM) for next-step CSTR state prediction."""
 
 import numpy as np
 import torch
@@ -8,9 +6,7 @@ import torch.nn as nn
 
 
 class BaseSurrogate(nn.Module):
-    """Stores feature normalization buffers and applies residual state updates."""
-
-    def __init__(self, stats: dict[str, np.ndarray] | None = None) -> None:
+    def __init__(self, stats=None):
         super().__init__()
         self.register_buffer("state_mean", torch.as_tensor(stats["state_mean"] if stats else np.zeros(2), dtype=torch.float32))
         self.register_buffer("state_std", torch.as_tensor(stats["state_std"] if stats else np.ones(2), dtype=torch.float32))
@@ -19,12 +15,12 @@ class BaseSurrogate(nn.Module):
         self.register_buffer("delta_mean", torch.as_tensor(stats["delta_mean"] if stats else np.zeros(2), dtype=torch.float32))
         self.register_buffer("delta_std", torch.as_tensor(stats["delta_std"] if stats else np.ones(2), dtype=torch.float32))
 
-    def normalize(self, state: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
+    def normalize(self, state, u):
         s_norm = (state - self.state_mean) / self.state_std
         u_norm = (u - self.input_mean) / self.input_std
         return torch.cat([s_norm, u_norm], dim=-1)
 
-    def apply_delta(self, state: torch.Tensor, delta_norm: torch.Tensor) -> torch.Tensor:
+    def apply_delta(self, state, delta_norm):
         next_state = state + (delta_norm * self.delta_std + self.delta_mean)
         ca = torch.clamp(next_state[..., 0:1], min=0.0, max=2.5)
         temp = torch.clamp(next_state[..., 1:2], min=150.0, max=900.0)
@@ -32,11 +28,9 @@ class BaseSurrogate(nn.Module):
 
 
 class ReactorMLP(BaseSurrogate):
-    """Feedforward Neural Network predicting next reactor state x_{t+1}."""
-
-    def __init__(self, stats: dict[str, np.ndarray] | None = None, hidden_dim: int = 192, num_layers: int = 4) -> None:
+    def __init__(self, stats=None, hidden_dim=192, num_layers=4):
         super().__init__(stats)
-        layers: list[nn.Module] = []
+        layers = []
         in_dim = 6  # [CA, T, F, CA0, T0, Tc]
         for _ in range(num_layers):
             layers.extend([nn.Linear(in_dim, hidden_dim), nn.SiLU()])
@@ -44,11 +38,11 @@ class ReactorMLP(BaseSurrogate):
         layers.append(nn.Linear(hidden_dim, 2))
         self.net = nn.Sequential(*layers)
 
-    def step(self, state: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
+    def step(self, state, u):
         delta_norm = self.net(self.normalize(state, u))
         return self.apply_delta(state, delta_norm)
 
-    def rollout(self, initial_state: torch.Tensor, u_seq: torch.Tensor) -> torch.Tensor:
+    def rollout(self, initial_state, u_seq):
         preds = [initial_state]
         curr = initial_state
         for t in range(u_seq.shape[1]):
@@ -58,9 +52,7 @@ class ReactorMLP(BaseSurrogate):
 
 
 class ReactorLSTM(BaseSurrogate):
-    """LSTM network capturing temporal reactor dynamics."""
-
-    def __init__(self, stats: dict[str, np.ndarray] | None = None, hidden_dim: int = 96, num_layers: int = 2) -> None:
+    def __init__(self, stats=None, hidden_dim=96, num_layers=2):
         super().__init__(stats)
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers
@@ -71,19 +63,14 @@ class ReactorLSTM(BaseSurrogate):
             nn.Linear(hidden_dim // 2, 2),
         )
 
-    def init_hidden(self, batch_size: int, device: torch.device | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    def init_hidden(self, batch_size, device=None):
         dev = device or self.state_mean.device
         return (
             torch.zeros(self.num_layers, batch_size, self.hidden_dim, device=dev),
             torch.zeros(self.num_layers, batch_size, self.hidden_dim, device=dev),
         )
 
-    def step(
-        self,
-        state: torch.Tensor,
-        u: torch.Tensor,
-        hidden: tuple[torch.Tensor, torch.Tensor] | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    def step(self, state, u, hidden=None):
         squeeze = state.ndim == 1
         s_b = state.unsqueeze(0) if squeeze else state
         u_b = u.unsqueeze(0) if squeeze else u
@@ -95,13 +82,7 @@ class ReactorLSTM(BaseSurrogate):
         next_state = self.apply_delta(s_b, self.head(out[:, -1, :]))
         return (next_state.squeeze(0) if squeeze else next_state), next_hidden
 
-    def rollout(
-        self,
-        initial_state: torch.Tensor,
-        u_seq: torch.Tensor,
-        gt_states: torch.Tensor | None = None,
-        teacher_forcing_ratio: float = 0.0,
-    ) -> torch.Tensor:
+    def rollout(self, initial_state, u_seq, gt_states=None, teacher_forcing_ratio=0.0):
         batch_size, num_steps, _ = u_seq.shape
         hidden = self.init_hidden(batch_size, initial_state.device)
         preds = [initial_state]
